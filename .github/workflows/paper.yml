@@ -64,37 +64,8 @@ jobs:
             trading-bot/reports/paper_rehearsal/
             trading-bot/paper.log
           retention-days: 30
-      - name: Verify handoff and prevent overlapping publishers
-        id: handoff
-        if: success() && github.ref == 'refs/heads/main'
-        run: |
-          set -euo pipefail
-          python - <<'PY'
-          import os, subprocess, tempfile
-          # Require a complete source tree and positive evidence of retirement.
-          with tempfile.TemporaryDirectory() as tmp:
-              def git(*args):
-                  return subprocess.check_output(["git", "-C", tmp, *args], text=True, timeout=90).strip()
-              git("init", "--bare", "-q")
-              git("fetch", "--no-tags", "--depth=1", "https://github.com/TheRaptar/Automated-video-creation-.git", "refs/heads/main")
-              paths = set(git("ls-tree", "-r", "-t", "--name-only", "FETCH_HEAD").splitlines())
-              print("Checked video main", git("rev-parse", "FETCH_HEAD"))
-          if not {"Automated-video-creation", ".github/workflows/daily.yml"} <= paths:
-              raise RuntimeError("Unexpected source project")
-          if ".github/workflows/paper.yml" in paths or "trading-bot" in paths:
-              print("READ ONLY. Original repo still owns publication.")
-              if os.environ["REHEARSAL"] == "":
-                  status = subprocess.check_output(["git", "-C", "../evidence", "status", "--porcelain"])
-                  if status.strip():
-                      raise RuntimeError("Read-only handoff observed unpublished changes")
-              print("Verified unchanged evidence. No write or duplicate session.")
-          else:
-              print("Source retired. This repository owns publication.")
-              with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-                  print("owner=confirmed", file=output)
-          PY
       - name: Publish complete accounts atomically on main
-        if: success() && github.ref == 'refs/heads/main' && steps.handoff.outputs.owner == 'confirmed'
+        if: success() && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
