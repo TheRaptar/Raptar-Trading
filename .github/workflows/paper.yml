@@ -70,20 +70,17 @@ jobs:
         run: |
           set -euo pipefail
           python - <<'PY'
-          import json, os, subprocess
-          from urllib.request import urlopen
-
-          # One-time cutover interlock. Only a complete, positive response proving
-          # removal from the old main can give this job publication authority.
-          url = "https://api.github.com/repos/TheRaptar/Automated-video-creation-/git/trees/main?recursive=1"
-          with urlopen(url, timeout=30) as response:
-              tree = json.load(response)
-          if tree.get("truncated") is not False or not tree.get("sha"):
-              raise RuntimeError("Cannot verify publisher ownership")
-          paths = {f["path"] for f in tree["tree"]}
+          import os, subprocess, tempfile
+          # Require a complete source tree and positive evidence of retirement.
+          with tempfile.TemporaryDirectory() as tmp:
+              def git(*args):
+                  return subprocess.check_output(["git", "-C", tmp, *args], text=True, timeout=90).strip()
+              git("init", "--bare", "-q")
+              git("fetch", "--no-tags", "--depth=1", "https://github.com/TheRaptar/Automated-video-creation-.git", "refs/heads/main")
+              paths = set(git("ls-tree", "-r", "-t", "--name-only", "FETCH_HEAD").splitlines())
+              print("Checked video main", git("rev-parse", "FETCH_HEAD"))
           if not {"Automated-video-creation", ".github/workflows/daily.yml"} <= paths:
               raise RuntimeError("Unexpected source project")
-          print("Checked video main tree", tree["sha"])
           if ".github/workflows/paper.yml" in paths or "trading-bot" in paths:
               print("READ ONLY. Original repo still owns publication.")
               if os.environ["REHEARSAL"] == "":
