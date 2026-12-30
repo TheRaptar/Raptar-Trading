@@ -1,0 +1,13 @@
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.sqlite*
+*.db
+.venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+*.log
+trading-bot/review/
