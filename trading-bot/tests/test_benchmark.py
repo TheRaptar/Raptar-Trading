@@ -36,11 +36,11 @@ def test_fallback_chain_estimated_then_assumed():
     assert s3 == "ASSUMED"
 
 
-def test_other_index_tri_is_checked_on_correlation_only():
+def test_other_index_correlation_alone_cannot_verify_tri():
     wide = pd.DataFrame({"gross_tri": PRICE ** 1.0 * (1.0004 ** np.arange(len(IDX)))})       # diverges from the price index
     _, strict = load_benchmark_tr(PRICE, "NIFTY 500", Manifest(), fetch_tri=lambda *a: wide)
     _, relaxed = load_benchmark_tr(PRICE, "NIFTY 500", Manifest(), fetch_tri=lambda *a: wide, same_index=False)
-    assert strict == "INCOMPLETE" and relaxed == "VERIFIED"
+    assert strict == "INCOMPLETE" and relaxed == "UNCONFIRMED"
 
 
 def test_etf_proxy_sits_between_official_tri_and_assumptions():
