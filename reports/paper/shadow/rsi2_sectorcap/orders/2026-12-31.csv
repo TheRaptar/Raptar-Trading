@@ -1,0 +1,6 @@
+side,symbol,reason,score,est_price,est_shares,for_session_after
+SELL,AXISBANK,signal,,1401.7,71,2026-12-31
+SELL,BBOX,signal,,1023.4,99,2026-12-31
+SELL,PPLPHARMA,signal,,270.42,376,2026-12-31
+BUY,NAVINFLUOR,signal,-3.379007991556321,11193.0,8,2026-12-31
+BUY,LTTS,signal,-3.4055243315022494,4390.5,21,2026-12-31
