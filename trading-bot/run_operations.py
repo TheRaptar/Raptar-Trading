@@ -16,6 +16,7 @@ import pandas as pd
 from algo.engine import Config
 from algo.paper_control import (account_state, match_money, orders_for, positive, reconcile,
                                 require, sector_status, verify_execution)
+from algo.reconciliation import Report, replay
 from algo.risk_gate import Limits
 from algo.risk_limits import SECTOR_CAP, STOCK_CAP
 from paper_forward import BOOT, calendar
@@ -110,6 +111,7 @@ def audit(root, reg, history, now, sectors):
         actual = fills.get(day, {})
         events = [(name, f"{s}/{sym}", sym, s, n, prices[day, s, sym])
                   for (s, sym), n in sorted(actual.items())]
+        opening_cash, opening_positions = cash, held.copy()
         for _, _, sym, side, qty, px in events:
             sign = 1 if side == "BUY" else -1
             held[sym] = held.get(sym, 0) + sign * qty
@@ -135,6 +137,15 @@ def audit(root, reg, history, now, sectors):
             value = sum(n * positive(bars[s]["close"]) for s, n in held.items())
             match_money(cash + value, eq.at[day], f"{name} {key} marked equity")
             if day == last:
+                if actual:
+                    # IDs derived from paper rows exercise the recovery path only.
+                    # Never count this as independent exchange or broker evidence.
+                    reports = [Report(name, key, sym, eid, eid, sym, side, "FILLED", qty, px, eid)
+                               for _, eid, sym, side, qty, px in events]
+                    receipt = replay(name, key, {o.symbol: o for o in planned}, reports,
+                                     opening_cash=opening_cash, opening_positions=opening_positions,
+                                     closing_cash=pf.cash, closing_positions=pf.positions, costs=cfg.costs)
+                    require(receipt["status"] == "MATCH", "incomplete paper replay")
                 for row in pos.itertuples():
                     match_money(bars[row.symbol]["close"], row.last_price, "holding close")
                 execution = "TRANSITION" if prev == BOOT else ("LEDGER_MATCH" if actual else "NO_TRADES")

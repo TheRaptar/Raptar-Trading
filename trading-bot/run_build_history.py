@@ -23,12 +23,19 @@ from run_history_probe import HOSTS, UA
 
 KEEP = ["SYMBOL", "SERIES", "OPEN", "HIGH", "LOW", "CLOSE", "TOTTRDQTY", "TOTTRDVAL"]
 NUM = r"(\d+(?:\.\d+)?)"
-BONUS = re.compile(r"bonus[^0-9]*(\d+)\s*:\s*(\d+)", re.I)
+BONUS = re.compile(r"bonus[^0-9]*(\d+)\s*:\s*(\d+)(?!\d|\.\d)", re.I)
 SPLIT = re.compile(rf"(?:split|sub-?division|splt|spl)\D*?(?:rs\.?|re\.?)?\s*{NUM}\D*?to\D*?(?:rs\.?|re\.?)?\s*{NUM}", re.I)
 
 
 def adjustment_factor(purpose: str):
     """Multiplier for prices BEFORE the ex-date, or None if the text holds no readable split or bonus."""
+    # A bonus may distribute another security (e.g. Thermax RPS).
+    # Keep mixed and ambiguous entitlements for manual review.
+    if (re.search(r"\b(?:pref\w*|[a-z]*rps|[a-z]*cps|debentures?|ncds?|warrants?|rights?|"
+                  r"demerger|amalgamation|merger|withdrawn|cancel\w*)\b", purpose, re.I)
+            or len(re.findall(r"\bbonus\b|\bsplit\b|\bsplt\b|\bsub-?division\b", purpose, re.I)) > 1
+            or len(re.findall(r"\d+\s*:\s*\d+", purpose)) > 1):
+        return None
     f, found = 1.0, False
     m = BONUS.search(purpose)
     if m and int(m[1]) > 0 and int(m[2]) > 0:
@@ -97,6 +104,11 @@ def events_from_actions(actions: pd.DataFrame) -> tuple:
 def adjust(prices: pd.DataFrame, events: pd.DataFrame) -> tuple:
     """Apply factors to earlier rows, and check each against the raw price gap on its ex-date."""
     prices = prices.sort_values(["SYMBOL", "date"]).reset_index(drop=True)
+    if prices.duplicated(["SYMBOL", "date"]).any():
+        raise ValueError("ambiguous price on the same session")
+    events = events.drop_duplicates(["SYMBOL", "date", "factor"])
+    if events.duplicated(["SYMBOL", "date"]).any():
+        raise ValueError("conflicting adjustments on the same ex-date")
     mult = np.ones(len(prices))
     where = prices.groupby("SYMBOL").indices
     close, dates = prices["CLOSE"].to_numpy(float), prices["date"].to_numpy()
@@ -106,8 +118,11 @@ def adjust(prices: pd.DataFrame, events: pd.DataFrame) -> tuple:
         if idx is None:
             continue
         k = int(np.searchsorted(dates[idx], np.datetime64(e.date)))
-        if k == 0 or k >= len(idx):
+        if k == 0 or k >= len(idx) or dates[idx[k]] != np.datetime64(e.date):
+            checks.append((e.SYMBOL, e.date.date(), e.factor, None, False, e.purpose))
             continue
+        if not (0 < e.factor < 1 and 0 < close[idx[k - 1]] < np.inf and 0 < close[idx[k]] < np.inf):
+            raise ValueError("invalid factor or price for adjustment")
         gap = close[idx[k]] / close[idx[k - 1]]
         ok = abs(np.log(gap / e.factor)) < abs(np.log(gap))          # the raw jump is nearer the factor than "no change"
         checks.append((e.SYMBOL, e.date.date(), round(e.factor, 4), round(float(gap), 4), bool(ok), e.purpose))
@@ -210,7 +225,7 @@ def main():
         prices["SYMBOL"] = prices["SYMBOL"].astype(str).str.strip()
         r = requests.get(BASE + "symbolchange.csv", headers=UA, timeout=60)
         changes = parse_symbol_changes(r.content) if r.ok else []
-        prices = apply_renames(prices, changes).drop_duplicates(["SYMBOL", "date"])
+        prices = apply_renames(prices, changes).drop_duplicates()
         actions, failed = fetch_actions(a.first, a.last)
         actions.to_csv(out / "corporate_actions_raw.csv", index=False)
         if not actions.empty:
@@ -236,7 +251,7 @@ def main():
                f"Split/bonus events read from NSE records: {len(api_events)}; mentioned but unreadable: {unread}.",
                f"Detected from prices alone: {len(found)}; of the NSE-record events, {recall} were also detected ({recall / max(1, len(api_events)):.0%}); "
                f"detected events with no NSE record, added: {added}.",
-               f"Events matched to prices: {len(checks)}; confirmed by the price gap and applied: {int(checks['applied'].sum())}; "
+               f"Events checked: {len(checks)}; consistent with price gap and applied: {int(checks['applied'].sum())}; "
                f"not confirmed (not applied): {int((~checks['applied']).sum())}.",
                f"Daily moves above 40% remaining after adjustment: {int(left)}.",
                "", "Not adjusted: dividends, rights, demergers, mergers. Unverified against a second source."]

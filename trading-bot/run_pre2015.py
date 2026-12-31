@@ -52,8 +52,8 @@ def main():
     panel = build_panel(frames, nsei.dropna())
     panel = panel.slice(end="2014-12-31")
     closer = lambda tk: fetch_close(tk, start_px)
-    tri, secondary = load_universe_benchmarks(a.index, NAMES[a.index], panel.benchmark.dropna(), manifest, closer)
-    panel.benchmark_tr = tri.reindex(panel.dates).ffill()
+    tri, secondary = load_universe_benchmarks(a.index, NAMES[a.index], nsei.reindex(panel.dates), manifest, closer)
+    panel.benchmark_tr = tri.reindex(panel.dates)
     cash, _ = load_cash_returns(panel.dates, manifest, fetch_cash=nse.fetch_cash_index, fetch_proxy=closer)
     panel.members = member.mask(panel.dates, panel.symbols)
     start = max(member.intervals[0][0], nsei.dropna().index[0] + pd.Timedelta(days=300))     # the regime filter needs 200 sessions of index history
@@ -67,7 +67,7 @@ def main():
              "The macro-filter variant is not run (no India VIX history here), so there are fewer variants. The delisting loss (30%) is an assumption.",
              f"The regime filter and trading calendar use Yahoo ^NSEI, which starts {nsei.dropna().index[0].date()}, so earlier months cannot be measured. The benchmark source is listed under Data status."]
     manifest.save(out / "manifest.json")
-    rows = run_universe(panel, manifest, cash, out, f"{a.index}, NSE prices 2006-2014 (new-data test)", null_runs=a.null_runs,
+    rows = run_universe(panel, manifest, cash, out, f"{a.index}, NSE prices 2006-2014 (new-data test)", benchmark_index=a.index, null_runs=a.null_runs,
                         do_sweep=True, extra_md="\n\n".join(extra), start=start, secondary=secondary,
                         sectors=sector_map(nse.fetch_constituents(a.index)[0]))
     for r in rows:
