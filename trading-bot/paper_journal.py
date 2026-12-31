@@ -103,6 +103,18 @@ class Journal:
         require(mode in ("OBSERVE", "REDUCE_ONLY", "HALT") and reason.strip(), "invalid control")
         self.db.execute("INSERT INTO controls(mode,reason) VALUES(?,?)", (mode, reason))
 
+    def legacy_preview(self, day):
+        """Select the old serializer only for an already recorded pre-stress snapshot."""
+        row = self.db.execute("SELECT payload FROM sessions WHERE day=?", (day,)).fetchone()
+        if row is None:
+            return False
+        try:
+            accounts = json.loads(row[0])
+            return bool(accounts) and all("stress" not in a["next_preview"] for a in accounts.values())
+        except (ValueError, TypeError, KeyError, AttributeError):
+            # Let the normal exact comparison detect corruption and latch HALT.
+            return False
+
     def save(self, day, digest, payload, events, prior=None):
         """Atomically check all three books. A bad batch never replaces earlier evidence."""
         body = encode(payload)
