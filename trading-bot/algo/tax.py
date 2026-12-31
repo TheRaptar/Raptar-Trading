@@ -66,7 +66,10 @@ def cagr_end(eq: pd.Series) -> float:
 
 def tax_gate(res, bench: pd.Series) -> tuple[bool, str]:
     real, pess = after_tax_equity(res), after_tax_equity(res, all_short=True)
-    bt = benchmark_after_tax_end(bench.reindex(res.equity.index).ffill())
+    levels = bench.reindex(res.equity.index)
+    if not np.isfinite(levels).all() or not (levels > 0).all():
+        raise ValueError("invalid or missing tax benchmark")
+    bt = benchmark_after_tax_end(levels)
     s, sp, b = cagr_end(real), cagr_end(pess), cagr_end(bt)
     ok = s > b
     return ok, (f"after-tax CAGR {s:.1%} vs benchmark buy-and-hold after tax {b:.1%} (actual holding periods; need strategy ahead); "

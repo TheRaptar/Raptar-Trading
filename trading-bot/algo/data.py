@@ -61,7 +61,7 @@ def build_panel(frames: dict, benchmark: pd.Series | None = None, min_rows: int 
     if macro is not None:
         macro = macro.reindex(close.index).ffill()
     if benchmark_tr is not None:
-        benchmark_tr = benchmark_tr.reindex(close.index).ffill()
+        benchmark_tr = benchmark_tr.reindex(close.index)
     return Panel(cols["open"], cols["high"], cols["low"], close, cols["volume"], bench, macro, benchmark_tr)
 
 

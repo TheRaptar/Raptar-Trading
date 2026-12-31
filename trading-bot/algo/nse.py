@@ -113,21 +113,38 @@ def _find(cols, *keys, avoid=()):
     return None
 
 
+class IndexDataError(ValueError):
+    """A malformed source must not be mistaken for a network outage."""
+
+
+def _unique_sessions(frame):
+    if frame.index.hasnans:
+        raise IndexDataError("invalid index date")
+    dup = frame.loc[frame.index.duplicated(keep=False)]
+    if len(dup) and (dup.groupby(level=0).nunique(dropna=False) > 1).any().any():
+        raise IndexDataError("conflicting index levels for the same session")
+    return frame.loc[~frame.index.duplicated()].sort_index()
+
+
 def parse_rows(rows: list, value_keys: dict) -> pd.DataFrame:
     """value_keys: {output_name: (keywords..., )}. Date column located by name."""
     df = pd.DataFrame(rows)
     if df.empty:
         return df
     dcol = _find(df.columns, "date")
+    if dcol is None:
+        raise IndexDataError("missing date field")
     out = pd.DataFrame({"date": pd.to_datetime(df[dcol].astype(str).str.strip(), format="%d %b %Y", errors="coerce")})
-    mask_bad = out["date"].isna()
+    iso = df[dcol].astype(str).str.fullmatch(r"\d{4}-\d\d-\d\d")
+    out.loc[iso, "date"] = pd.to_datetime(df.loc[iso, dcol], format="%Y-%m-%d", errors="coerce")
+    mask_bad = out["date"].isna() & ~iso
     if mask_bad.any():
         out.loc[mask_bad, "date"] = pd.to_datetime(df.loc[mask_bad, dcol], errors="coerce", dayfirst=True)
     for name, spec in value_keys.items():
         keys, avoid = spec if isinstance(spec[0], tuple) else (spec, ())
         col = _find(df.columns, *keys, avoid=avoid)
         out[name] = pd.to_numeric(df[col].astype(str).str.replace(",", ""), errors="coerce") if col else float("nan")
-    return out.dropna(subset=["date"]).drop_duplicates("date").set_index("date").sort_index()
+    return _unique_sessions(out.set_index("date"))
 
 
 def fetch_tri(index_name: str, start, end, session=None) -> pd.DataFrame:
@@ -140,7 +157,7 @@ def fetch_tri(index_name: str, start, end, session=None) -> pd.DataFrame:
             frames.append(parse_rows(rows, {"gross_tri": (("total", "return"), ("net",)), "net_tri": ("net", "return")}))
     if not frames:
         return pd.DataFrame()
-    return pd.concat(frames).sort_index().loc[lambda d: ~d.index.duplicated()]
+    return _unique_sessions(pd.concat(frames))
 
 
 def fetch_dividend_yield(index_name: str, start, end, session=None) -> pd.Series:
@@ -152,7 +169,7 @@ def fetch_dividend_yield(index_name: str, start, end, session=None) -> pd.Series
             frames.append(parse_rows(rows, {"div_yield": ("div",)}))
     if not frames:
         return pd.Series(dtype=float)
-    return pd.concat(frames).sort_index()["div_yield"].loc[lambda s: ~s.index.duplicated()]
+    return _unique_sessions(pd.concat(frames))["div_yield"]
 
 
 def fetch_cash_index(start, end, session=None):
