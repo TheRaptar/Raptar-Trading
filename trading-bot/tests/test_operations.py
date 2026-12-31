@@ -112,7 +112,7 @@ def test_joint_buys_do_not_release_sales_or_marked_sector_capacity():
     orders = [Order("X", "SELL", 100, 100), Order("Y", "BUY", 90, 100), Order("Z", "BUY", 90, 100)]
     risk = {"cost": {"F": .01}, "marked": {"F": .10}}
     out = ops.preview(orders, pf, risk, dict(X="F", Y="F", Z="F"), ops.Config())
-    assert set(out["warnings"]) == {"Z projected sector", "cash buffer", "daily loss"}
+    assert set(out["warnings"]) == {"F projected sector", "cash buffer", "daily loss"}
     with pytest.raises(ValueError):
         ops.preview([Order("X", "SELL", 101, 100)], pf, risk, dict(X="F"), ops.Config())
 
@@ -218,3 +218,68 @@ def test_exact_fill_previous_close_and_transition(reports):
     path.write_text(json.dumps(proof))
     with pytest.raises(ValueError, match="marked equity"):
         ops.audit(root, reg, history, NOW, sectors)
+
+
+def test_later_fees_can_put_an_earlier_buy_over_the_stock_cap():
+    pf = Portfolio(100000, 100000, 100000)
+    x = Order("X", "BUY", 99, 100.44)
+    y = Order("Y", "BUY", 95, 100)
+    args = (pf, dict(cost={}, marked={}), dict(X="A", Y="B"), ops.Config())
+    first, second = (ops.preview(orders, *args) for orders in ([x, y], [y, x]))
+    assert first["warnings"] == second["warnings"] == ["X stock cap"]
+    assert first["stress"] == second["stress"]
+    assert first["stress"]["buy_pct"]["X"] > 10
+    assert first["estimates"][0][1] == "X" and second["estimates"][0][1] == "Y"
+    assert not ops.preview([x], *args)["warnings"]
+
+
+def test_sector_and_order_slots_do_not_depend_on_order_sequence():
+    pf = Portfolio(100000, 75000, 100000, {"A": 100})
+    frozen = [Order("A", "SELL", 100, 100), Order("X", "BUY", 90, 100), Order("Y", "BUY", 85, 100)]
+    args = (pf, dict(cost={"F": .085}, marked={"F": .09}),
+            dict(A="F", X="F", Y="F"), ops.Config(max_positions=2))
+    for orders in [frozen, frozen[::-1]]:
+        plan = ops.preview(orders, *args)
+        assert plan["warnings"] == ["F projected sector", "position count"]
+        assert plan["stress"]["positions"] == 3 and plan["stress"]["sector_pct"]["F"] > 25
+        assert plan["stress"]["uncommitted_cash"] < 57500
+
+
+def test_daily_loss_after_stress_and_duplicate_estimates():
+    pf = Portfolio(98025, 98025, 100000)
+    o = Order("X", "BUY", 70, 100)
+    args = (pf, dict(cost={}, marked={}), {"X": "F"}, ops.Config())
+    assert ops.preview([o], *args)["warnings"] == ["daily loss"]
+    with pytest.raises(ValueError, match="duplicate estimate"):
+        ops.preview([o, o], *args)
+
+
+def test_upgrade_replays_existing_journal_without_rewriting_or_trusting_old_warnings(reports, tmp_path):
+    path = tmp_path / "state.db"
+    j = Journal(path)
+    root, history = reports
+    old, chains = {}, []
+    for reg, _ in ops.load_registrations():
+        _, _, chain = ops.audit(root, reg, history, NOW, {"X": "Tech"}, legacy=old)
+        chains.append(chain[DAY])
+    assert all("stress" not in item["next_preview"] for item in old.values())
+    j.save(DAY, ops.digest(chains), old, [])
+    before = j.db.execute("SELECT * FROM sessions").fetchall()
+    j.db.close()
+    j = Journal(path)
+    out = ops.inspect(*reports, NOW, j)
+    assert out["journal"] == "REPLAY"
+    assert all("stress" in item["next_preview"] for item in out["accounts"].values())
+    assert j.db.execute("SELECT * FROM sessions").fetchall() == before
+    altered = json.loads(before[0][2])
+    altered["rsi2"]["next_preview"]["warnings"] = ["modified"]
+    j.db.execute("UPDATE sessions SET payload=?", (ops.encode(altered),))
+    with pytest.raises(ValueError, match="revised session"):
+        ops.inspect(*reports, NOW, j)
+    assert j.mode() == "HALT"
+
+
+def test_unknown_mode_is_never_healthy(tmp_path):
+    ops.write_status(tmp_path, dict(mode="UNKNOWN", health="CURRENT", checked=NOW.isoformat()))
+    with pytest.raises(ValueError, match="unhealthy"):
+        ops.check_health(tmp_path, NOW)

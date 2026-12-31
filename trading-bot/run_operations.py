@@ -5,6 +5,7 @@ import argparse
 import fcntl
 import hashlib
 import json
+import math
 import os
 import subprocess
 import sys
@@ -45,8 +46,8 @@ def freshness(day, now):
     return "OVERDUE"
 
 
-def preview(orders, pf, risk, sectors, cfg):
-    """Reserve buys together at +50 bps. Never spend a planned sale."""
+def _legacy_preview(orders, pf, risk, sectors, cfg):
+    """Reproduce the original journal bytes only. Never use for new risk decisions."""
     used = {s: max(w, risk["marked"][s]) * pf.equity for s, w in risk["cost"].items()}
     cash, count, warnings, drag = pf.cash, len(pf.positions), [], 0.
     if len(orders) > Limits().max_orders_per_day:
@@ -76,7 +77,66 @@ def preview(orders, pf, risk, sectors, cfg):
     return dict(warnings=warnings, estimates=[(o.side, o.symbol, o.qty) for o in orders])
 
 
-def audit(root, reg, history, now, sectors):
+def preview(orders, pf, risk, sectors, cfg):
+    """Reserve every buy at +50 bps before testing any weight. Give sales no credit."""
+    warnings = set()
+    limits = Limits()
+    if pf.orders_today + len(orders) > limits.max_orders_per_day:
+        warnings.add("order count")
+    if pf.equity <= pf.day_start_equity * (1 - limits.max_daily_loss_pct):
+        warnings.add("daily loss")
+    require(set(risk["cost"]) == set(risk["marked"]), "inconsistent sector inputs")
+    require(len({o.symbol for o in orders}) == len(orders), "duplicate estimate")
+    # Canonical accumulation for stable diagnostics. Never reorder the published basket.
+    values, drag, reserved = {}, [], []
+    by_sector = {s: max(positive(w), positive(risk["marked"][s])) * pf.equity
+                 for s, w in risk["cost"].items()}
+    for o in sorted(orders, key=lambda order: order.symbol):
+        require(o.side in ("BUY", "SELL") and type(o.qty) is int and o.qty >= 0, "invalid estimate")
+        sector = sectors.get(o.symbol)
+        if o.qty == 0 or not sector:
+            warnings.add(f"{o.symbol} size or sector")
+        if o.side == "SELL":
+            require(0 < o.qty <= pf.positions.get(o.symbol, 0), "uncovered sale")
+            continue
+        if not o.qty:
+            continue
+        base = o.qty * positive(o.price)
+        value = positive(base * 1.005)
+        fee = cfg.costs.charges("BUY", value)
+        require(math.isfinite(fee) and fee >= 0, "invalid stress charges")
+        drag.append(fee + base * .005)
+        reserved.append(value + fee)
+        values[o.symbol] = value
+        if o.symbol in pf.positions:
+            warnings.add(f"{o.symbol} existing position")
+        if sector:
+            by_sector[sector] = by_sector.get(sector, 0.) + value
+
+    nav = positive(pf.equity - math.fsum(drag))
+    cash = pf.cash - math.fsum(reserved)
+    slots = len(set(pf.positions) | set(values))
+    if slots > cfg.max_positions:
+        warnings.add("position count")
+    if cash < cfg.cash_buffer * pf.equity:
+        warnings.add("cash buffer")
+    if nav <= pf.day_start_equity * (1 - limits.max_daily_loss_pct):
+        warnings.add("daily loss")
+    for sym, amount in values.items():
+        if amount > STOCK_CAP * nav:
+            warnings.add(f"{sym} stock cap")
+    for sector, amount in by_sector.items():
+        if amount > SECTOR_CAP * nav:
+            warnings.add(f"{sector} projected sector")
+    stress = dict(bps=50, equity=round(nav, 2), uncommitted_cash=round(cash, 2),
+                  positions=slots, stock_limit_pct=100 * STOCK_CAP, sector_limit_pct=100 * SECTOR_CAP,
+                  buy_pct={s: round(v / nav * 100, 6) for s, v in values.items()},
+                  sector_pct={s: round(v / nav * 100, 6) for s, v in by_sector.items()})
+    return dict(warnings=sorted(warnings), stress=stress,
+                estimates=[(o.side, o.symbol, o.qty) for o in orders])
+
+
+def audit(root, reg, history, now, sectors, *, legacy=None):
     name = reg["strategy"]
     base = root / "reports/paper"
     folder = base / "shadow" / name if reg.get("shadow_of") else base
@@ -166,6 +226,8 @@ def audit(root, reg, history, now, sectors):
                   max_drawdown_pct=round((eq / eq.cummax() - 1).min() * 100, 4),
                   sector=risk, extra_cost_inr=drag, published=revisions[0][1],
                   next_preview=preview(orders, pf, risk, sectors, cfg))
+    if legacy is not None:
+        legacy[name] = dict(record, next_preview=_legacy_preview(orders, pf, risk, sectors, cfg))
     return record, events, checkpoints
 
 
@@ -177,10 +239,10 @@ def inspect(root, history, now, journal, override="", head=None):
     regs = [reg for reg, _ in load_registrations()]
     names = [reg["strategy"] for reg in regs]
     require(names == ["rsi2", "rsi2_timestop", "rsi2_sectorcap"], "unexpected accounts")
-    accounts, events, chains = {}, [], {}
+    accounts, events, chains, legacy = {}, [], {}, {}
     for reg in regs:
         name = reg["strategy"]
-        accounts[name], batch, chains[name] = audit(root, reg, history, now, sectors)
+        accounts[name], batch, chains[name] = audit(root, reg, history, now, sectors, legacy=legacy)
         events.extend(batch)
     day = accounts[names[0]]["session"]
     require(all(a["session"] == day for a in accounts.values()), "split statements")
@@ -190,7 +252,10 @@ def inspect(root, history, now, journal, override="", head=None):
     if head:
         require(head == git(root, "rev-parse", "HEAD") and
                 not git(root, "status", "--porcelain", "--", "reports/paper"), "reports changed during scan")
-    receipt = journal.save(day, fingerprints[day], accounts, events, fingerprints)
+    # Revalidate old session bytes without modifying the stored receipt.
+    # Fresh and replayed status always use the full-basket preview above.
+    payload = legacy if journal.legacy_preview(day) else accounts
+    receipt = journal.save(day, fingerprints[day], payload, events, fingerprints)
     for a in accounts.values():
         info = a["next_preview"]
         reduce = mode == "REDUCE_ONLY" or info["warnings"]
@@ -230,7 +295,7 @@ def check_health(state, now):
     saved = json.loads((state / "status.json").read_text())
     age = (now - pd.Timestamp(saved["checked"])).total_seconds()
     require(0 <= age <= 900 and saved["health"] in ("CURRENT", "WAITING")
-            and saved["mode"] != "HALT", "stale or unhealthy paper monitor")
+            and saved["mode"] in ("OBSERVE", "REDUCE_ONLY"), "stale or unhealthy paper monitor")
     return saved
 
 

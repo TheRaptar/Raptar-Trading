@@ -63,10 +63,30 @@ operations.sqlite. Back up SQLite with its online backup tool or while the servi
   the existing trading window at up to five seconds age. No hidden liquidity, queue, latency
   or guaranteed fills. Never reuse a snapshot across competing orders. No bid/ask feed is
   connected. Keep raw snapshots and timestamps separately if collected.
-* The preview reserves buys jointly at 50 bps, checks concentration, cash buffer, sector
-  weights on both bases and the daily loss rule. Pending sales free no capacity. A warning
-  holds new buys. OBSERVE_ONLY conveys no authorization. Market depth, turnover, live prices,
-  outages and intraday exposure still require separate controls.
+* The 50 bps preview reserves all buys and their fees first. Compare every proposed buy
+  and sector with the same final stressed equity. Check the daily loss before and after
+  the stress, reserve the original cash buffer and give pending sales no capacity credit.
+  Keep the frozen order sequence unchanged. A warning holds every buy in that account.
+  OBSERVE_ONLY conveys no authorization. The paper publisher follows the registered model
+  separately. Market depth, turnover, outages and intraday exposure need separate controls.
+* In the JSON, next_preview.stress gives equity and uncommitted cash in INR, the number
+  of positions reserved, buy weights and conservative sector weights in percent. A stock
+  warning identifies a purchase exceeding 10%. A sector warning identifies a group
+  exceeding 25%. Compare unrounded values before displaying rounded percentages.
+* Older SQLite receipts are replayed using their original serializer only when an existing
+  session lacks the stress fields. The stored digest, payload and fill keys must still
+  match exactly. A successful replay leaves the historical row untouched and emits the
+  current full-basket diagnostics. Never delete a journal to clear a mismatch.
+
+### 31 December 2026 preview drill
+
+At report commit cfa36fae6786a4382fa5263d8b42702cd11e9914, the time-stop account
+had six buys. In the prior preview, sorting those buys differently produced four distinct
+warning sets because earlier weights omitted later costs. In particular ANURAS reached
+10.012017% at the final stressed equity and was missed in the published order sequence.
+All 720 permutations now produce one set. The primary and sector-cap accounts each
+produce one set across six permutations. This is a stress exercise with closing marks
+and fixed quantities. No position change, new execution credit or amended basket follows.
 
 ## Recovery and stops
 
