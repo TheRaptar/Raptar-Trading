@@ -22,7 +22,7 @@ class Gate:
     evidence: str
 
 
-GATE_NAMES = {1: "Out-of-sample excess return vs Nifty 50 TRI", 2: "Economic rationale registered before testing",
+GATE_NAMES = {1: "Out-of-sample excess return vs universe TRI", 2: "Economic rationale registered before testing",
               3: "Works in at least 2 of 3 regimes", 4: "Beats TRI after costs, slippage AND tax", 5: "Not explained by chance",
               6: "Risk and liquidity limits", 7: "Parameter stability", 8: "Paper trading evidence (>= 6 months)"}
 
@@ -68,7 +68,10 @@ def evaluate_gates(res, bench_eq: pd.Series, price_index: pd.Series, cfg, cut, s
                    sector_limits_ok=None, rf: float = 0.06, sector_evidence: str = "",
                    paper_rebalances: int = 0, paper_tracking_ok: bool | None = None) -> list:
     eq = res.equity
-    bench = bench_eq.reindex(eq.index).ffill()
+    bench = bench_eq.reindex(eq.index)
+    if (not eq.index.is_unique or not eq.index.is_monotonic_increasing
+            or not np.isfinite(bench).all() or not (bench > 0).all()):
+        raise ValueError("invalid or missing benchmark sessions")
     gates = []
 
     # 1. out-of-sample excess + rolling 3-year windows
@@ -112,8 +115,9 @@ def evaluate_gates(res, bench_eq: pd.Series, price_index: pd.Series, cfg, cut, s
     gates.append(Gate(4, GATE_NAMES[4], "PASS" if t_ok else "FAIL", t_ev))
 
     # 5. chance
-    if null_p is None or ic_t is None:
-        gates.append(Gate(5, GATE_NAMES[5], "NOT_EVALUATED", "random-selection null test and pooled IC test exist only for the multi-factor strategy"))
+    if (null_p is None or ic_t is None or not 0 <= null_p <= 1 or not math.isfinite(ic_t)
+            or type(n_variants) is not int or n_variants < 1 or type(n_null) is not int):
+        gates.append(Gate(5, GATE_NAMES[5], "NOT_EVALUATED", "missing or invalid random-selection null test or pooled IC evidence"))
     else:
         thr = 0.01 / max(1, n_variants)
         ok = n_null >= 1000 and null_p <= thr and ic_t > 3

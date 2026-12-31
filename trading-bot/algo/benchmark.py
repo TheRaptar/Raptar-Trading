@@ -1,6 +1,9 @@
 """Benchmark total-return series with explicit provenance: official TRI > estimate from dividend yield > assumed constant."""
 from __future__ import annotations
 
+import hashlib
+
+import numpy as np
 import pandas as pd
 
 from . import nse
@@ -12,25 +15,39 @@ def load_benchmark_tr(price: pd.Series, index_name: str, manifest=None, fetch_tr
     fetch_tri = fetch_tri or nse.fetch_tri
     fetch_dy = fetch_dy or nse.fetch_dividend_yield
     dates = price.index
+    if (not isinstance(dates, pd.DatetimeIndex) or dates.hasnans or len(dates) < 2
+            or not dates.is_unique or not dates.is_monotonic_increasing or not dates.equals(dates.normalize())
+            or not np.isfinite(price).all() or not (price > 0).all()):
+        raise ValueError("invalid benchmark calendar or price levels")
     label = f"{index_name} total return index"
     try:
         df = fetch_tri(index_name, dates[0] - pd.Timedelta(days=5), dates[-1])
+    except nse.IndexDataError:
+        raise
     except Exception:
         df = pd.DataFrame()
-    if df is not None and len(df) and df["gross_tri"].notna().sum() > 100:
-        tri = df["gross_tri"].dropna()
-        lvl = tri.reindex(dates.union(tri.index)).ffill().reindex(dates)
-        cover = len(tri.index.intersection(dates)) / len(dates)
-        corr = lvl.pct_change().corr(price.pct_change())
+    if df is not None and len(df):
+        if ("gross_tri" not in df or not isinstance(df.index, pd.DatetimeIndex)
+                or not df.index.is_unique or df.index.hasnans or not df.index.is_monotonic_increasing
+                or df.index.tz != dates.tz):
+            raise nse.IndexDataError("invalid gross TRI schema or duplicate session")
+        raw = pd.to_numeric(df["gross_tri"], errors="coerce")
+        lvl = raw.reindex(dates)
+        extra = len(raw.loc[dates[0]:dates[-1]].index.difference(dates))
+        valid = np.isfinite(lvl) & (lvl > 0)
+        missing = int((~valid).sum())
+        lvl = lvl.where(valid)
+        corr = lvl.pct_change(fill_method=None).corr(price.pct_change(fill_method=None)) if valid.sum() > 2 else np.nan
         years = (dates[-1] - dates[0]).days / 365.25
         uplift = ((lvl.iloc[-1] / lvl.iloc[0]) / (price.iloc[-1] / price.iloc[0])) ** (1 / years) - 1
-        # same_index=False (e.g. Nifty 500 TRI vs the Nifty 50 price series): prices legitimately diverge, so only check coverage and correlation
-        ok = cover >= 0.97 and ((corr >= 0.98 and 0.0 <= uplift <= 0.05) if same_index else corr >= 0.95)
-        status = "VERIFIED" if ok else "INCOMPLETE"
+        ok = (len(lvl) > 100 and not missing and not extra
+              and (corr >= 0.98 and 0 <= uplift <= 0.05 if same_index else corr >= 0.95))
+        status = ("VERIFIED" if same_index else "UNCONFIRMED") if ok else "INCOMPLETE"
         if manifest is not None:
             manifest.add(label, status, f"NSE Indices ({index_name} gross TRI)",
-                         note=f"coverage {cover:.0%}; daily correlation with price index {corr:.3f}; implied dividend uplift {uplift:.2%}/yr",
-                         series=tri)
+                         note=f"{missing} missing or invalid sessions, {extra} unexpected dates, "
+                              f"daily correlation {corr:.3f}, implied dividend uplift {uplift:.2%}/yr",
+                         series=lvl, missing=missing, unexpected=extra, same_index=same_index)
         return lvl, status
     rejected = []                                                          # why each proxy was not used, shown in the report
     for tk in (proxy_tickers if fetch_proxy is not None else ()):          # market-traded ETF whose NAV tracks the TRI (less a small fee)
@@ -74,6 +91,8 @@ def load_benchmark_tr(price: pd.Series, index_name: str, manifest=None, fetch_tr
             return price.iloc[0] * (1 + ret).cumprod(), "ESTIMATED"
     try:
         dy = fetch_dy(index_name, dates[0] - pd.Timedelta(days=5), dates[-1])
+    except nse.IndexDataError:
+        raise
     except Exception:
         dy = pd.Series(dtype=float)
     if dy is not None and len(dy) > 100:
@@ -94,15 +113,42 @@ def load_benchmark_tr(price: pd.Series, index_name: str, manifest=None, fetch_tr
 PRICE_PROXY = {"nifty200": "^CNX200", "nifty500": "^CRSLDX"}
 
 
+def _digest(series):
+    return hashlib.sha256(pd.util.hash_pandas_object(series, index=True).values.tobytes()).hexdigest()
+
+
+def primary_verified(series, manifest, index, dates):
+    """Tie the primary evidence to the actual series presented for evaluation."""
+    entry = manifest.entries.get("primary gross TRI") if manifest else None
+    return bool(entry and entry.status == "VERIFIED" and index and entry.checks.get("universe") == index
+                and series is not None and series.index.equals(dates)
+                and _digest(series) == entry.checks.get("levels_sha256"))
+
+
 def load_universe_benchmarks(index: str, index_name: str, nsei: pd.Series, manifest, fetch):
-    """(primary, secondary) total-return series. Primary is the universe's own index; Nifty 50 is secondary and reported only."""
+    """Only an official TRI with a matching price index can support the benchmark gates."""
+    if index not in ("nifty50", "nifty200", "nifty500") or index_name.lower().replace(" ", "") != index:
+        raise ValueError("index name and registered universe disagree")
     nifty50 = dict(fetch_proxy=fetch, proxy_tickers=("NIFTYBEES.NS",))
     if index == "nifty50":
-        return load_benchmark_tr(nsei, index_name, manifest, **nifty50)[0], None
-    ptk = PRICE_PROXY[index]
-    tri, st = load_benchmark_tr(nsei, index_name, manifest, fetch_proxy=fetch, price_proxy_ticker=ptk, same_index=False,
-                                proxy_note=f"{ptk} price index used as the proxy.")
-    if st == "ASSUMED":
-        tri, _ = load_benchmark_tr(nsei, index_name, manifest, proxy_note=f"MISMATCH: the Nifty 50 ETF is the benchmark for a {index_name} universe.", **nifty50)
-    secondary, _ = load_benchmark_tr(nsei, "NIFTY 50", manifest, **nifty50)
+        tri, status = load_benchmark_tr(nsei, index_name, manifest, **nifty50)
+        matched, secondary = True, None
+    else:
+        ticker = PRICE_PROXY[index]
+        try:
+            raw = fetch(ticker)
+        except Exception:
+            raw = None
+        if raw is not None and not raw.index.is_unique:
+            raise nse.IndexDataError("duplicate price index session")
+        prices = raw.reindex(nsei.index) if raw is not None else None
+        matched = prices is not None and np.isfinite(prices).all() and (prices > 0).all()
+        tri, status = load_benchmark_tr(prices if matched else nsei, index_name, manifest,
+                                       fetch_proxy=lambda _: raw, price_proxy_ticker=ticker,
+                                       same_index=bool(matched), proxy_note=f"{ticker} price proxy")
+        secondary, _ = load_benchmark_tr(nsei, "NIFTY 50", manifest, **nifty50)
+    if manifest is not None:
+        manifest.add("primary gross TRI", status, index_name, series=tri, universe=index,
+                     levels_sha256=_digest(tri),
+                     note="Matched price index" if matched else "No complete matching price index")
     return tri, secondary

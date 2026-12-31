@@ -73,6 +73,28 @@ class Decision:
         return head + ("" if self.allowed else ": " + "; ".join(self.reasons)) + ("  (" + "; ".join(self.notes) + ")" if self.notes else "")
 
 
+def _number(x):
+    try:
+        return not isinstance(x, bool) and isinstance(x, (int, float)) and math.isfinite(x)
+    except OverflowError:
+        return False
+
+
+def _valid_limits(lim):
+    rates = (lim.max_position_pct, lim.max_loss_per_trade_pct, lim.max_daily_loss_pct,
+             lim.max_order_adv_pct, lim.cash_buffer_pct, lim.est_cost_pct, lim.max_price_deviation_pct)
+    return (all(_number(x) and 0 <= x <= 1 for x in rates)
+            and all(_number(x) and x >= 0 for x in (lim.min_price, lim.min_adv_value))
+            and all(type(x) is int and x >= 0 for x in (lim.max_positions, lim.max_orders_per_day))
+            and isinstance(lim.allowed_products, tuple)
+            and all(isinstance(x, str) and x.strip() for x in lim.allowed_products)
+            and (lim.allowed_symbols is None or isinstance(lim.allowed_symbols, (set, frozenset))))
+
+
+def _symbol(s):
+    return isinstance(s, str) and bool(s) and s == s.strip() and s == s.upper()
+
+
 def check_order(order: Order, pf: Portfolio, mkt: Market, lim: Limits, now: time, kill_switch: bool = False) -> Decision:
     decision = check_exposure(order, pf, mkt, lim, kill_switch)
     if not (lim.window_start <= now <= lim.window_end):
@@ -84,20 +106,30 @@ def check_order(order: Order, pf: Portfolio, mkt: Market, lim: Limits, now: time
 def check_exposure(order: Order, pf: Portfolio, mkt: Market, lim: Limits, kill_switch: bool = False) -> Decision:
     """Exposure only. Close estimates have no execution timestamp or permission to trade."""
     why, notes = [], []
+    if not _symbol(order.symbol) or not isinstance(order.side, str):
+        return Decision(False, ["invalid instrument or side"], [])
+    if (not isinstance(pf.positions, dict) or type(pf.orders_today) is not int or pf.orders_today < 0
+            or any(not _symbol(sym) or type(q) is not int or q <= 0 or not _number(q)
+                   for sym, q in pf.positions.items())):
+        return Decision(False, ["unreconciled holdings or daily order count"], [])
+    if not _valid_limits(lim) or type(kill_switch) is not bool:
+        return Decision(False, ["invalid risk limits or unknown switch state"], [])
     values = [order.price, mkt.last_price, pf.equity, pf.cash, pf.day_start_equity]
     if order.stop is not None:
         values.append(order.stop)
     if order.side.upper() == "BUY":
         values.append(mkt.adv_value)
-    if any(isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x) for x in values):
+    if any(not _number(x) for x in values):
         return Decision(False, ["invalid or non-finite price, liquidity or account value"], [])
-    if type(order.qty) is not int or order.qty <= 0:
+    if type(order.qty) is not int or order.qty <= 0 or not _number(order.qty):
         return Decision(False, ["quantity must be a positive whole number"], [])
-    if order.price <= 0 or mkt.last_price <= 0:
+    if order.price <= 0 or mkt.last_price <= 0 or (order.stop is not None and order.stop <= 0):
         return Decision(False, ["invalid price"], [])
     if order.side.upper() == "BUY" and (pf.day_start_equity <= 0 or pf.cash < 0):
         why.append("invalid starting equity or cash")
     value = order.qty * order.price
+    if not _number(value):
+        return Decision(False, ["invalid notional"], [])
     side = order.side.upper()
 
     # ---- sanity checks (apply to every order)
@@ -128,7 +160,7 @@ def check_exposure(order: Order, pf: Portfolio, mkt: Market, lim: Limits, kill_s
         return Decision(False, why, notes)
     if order.price < lim.min_price:
         why.append(f"price {order.price:g} is below the minimum {lim.min_price:g}")
-    if mkt.adv_value < lim.min_adv_value:
+    if mkt.adv_value <= 0 or mkt.adv_value < lim.min_adv_value:
         why.append(f"stock too illiquid: average traded value Rs {mkt.adv_value:,.0f} < Rs {lim.min_adv_value:,.0f}")
     if mkt.adv_value > 0 and value > lim.max_order_adv_pct * mkt.adv_value:
         why.append(f"order is {value / mkt.adv_value:.1%} of average daily value (max {lim.max_order_adv_pct:.0%})")
@@ -157,7 +189,8 @@ def check_exposure(order: Order, pf: Portfolio, mkt: Market, lim: Limits, kill_s
 def size_by_risk(equity: float, cash: float, entry: float, stop: float, lim: Limits) -> int:
     """Shares to buy so that a stop-out loses at most max_loss_per_trade_pct of equity, capped by the position
     limit and by available cash (idea from trader-budget: qty = max loss / risk per share, rounded DOWN)."""
-    if entry <= 0 or stop >= entry:
+    if (not _valid_limits(lim) or not all(_number(x) and x > 0 for x in (equity, cash, entry, stop))
+            or stop >= entry):
         return 0
     by_loss = (lim.max_loss_per_trade_pct * equity) / (entry - stop)
     by_pos = lim.max_position_pct * equity / entry
@@ -167,7 +200,8 @@ def size_by_risk(equity: float, cash: float, entry: float, stop: float, lim: Lim
 
 def size_equal_weight(equity: float, cash: float, entry: float, n_positions: int, lim: Limits) -> int:
     """Shares for an equal-weight portfolio of n positions, capped by the position limit and cash."""
-    if entry <= 0 or n_positions <= 0:
+    if (not _valid_limits(lim) or not all(_number(x) and x > 0 for x in (equity, cash, entry))
+            or type(n_positions) is not int or n_positions <= 0):
         return 0
     per = min(equity / n_positions, lim.max_position_pct * equity)
     by_cash = max(0.0, cash - lim.cash_buffer_pct * equity) / (1 + lim.est_cost_pct)

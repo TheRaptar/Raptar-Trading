@@ -102,8 +102,8 @@ def main(argv=None):
         panel.macro = panel.macro.reindex(panel.dates).ffill()
 
     closer = lambda tk: fetch_close(tk, start)
-    tri, secondary = load_universe_benchmarks(a.index, INDEX_NAMES[a.index], panel.benchmark.dropna(), manifest, closer)
-    panel.benchmark_tr = tri.reindex(panel.dates).ffill()
+    tri, secondary = load_universe_benchmarks(a.index, INDEX_NAMES[a.index], bench_close.reindex(panel.dates), manifest, closer)
+    panel.benchmark_tr = tri.reindex(panel.dates)
     cash, cst = load_cash_returns(panel.dates, manifest, fetch_cash=nse.fetch_cash_index, fetch_proxy=closer)
 
     start = None
@@ -129,7 +129,7 @@ def main(argv=None):
         extra = ["Universe = TODAY's constituents. Stocks that left the index (including delisted ones) are absent: results are SURVIVORSHIP-BIASED and flattering."]
         label = f"{a.index}, CURRENT constituents (survivorship-biased)"
     manifest.save(out / "manifest.json")
-    rows = run_universe(panel, manifest, cash, out, label, null_runs=a.null_runs, do_sweep=not a.no_sweep, extra_md="\n\n".join(extra), start=start, secondary=secondary,
+    rows = run_universe(panel, manifest, cash, out, label, benchmark_index=a.index, null_runs=a.null_runs, do_sweep=not a.no_sweep, extra_md="\n\n".join(extra), start=start, secondary=secondary,
                         sectors=sector_map(current_df))
     print(f"\nSummary: {out}/PHASE2_SUMMARY.md")
     for r in rows:

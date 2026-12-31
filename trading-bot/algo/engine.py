@@ -81,20 +81,25 @@ def run_backtest(panel: Panel, strategy: Strategy, cfg: Config | None = None) ->
     O, H, L, C = (panel.open.to_numpy(dtype=float), panel.high.to_numpy(dtype=float),
                   panel.low.to_numpy(dtype=float), panel.close.to_numpy(dtype=float))
     Cff = panel.close.ffill().to_numpy(dtype=float)
+    if cfg.slippage_model not in ("flat", "impact") or not 0 <= cfg.slippage_bps < 1e4:
+        raise ValueError("invalid slippage configuration")
     slip = cfg.slippage_bps / 1e4
-    sigma = panel.close.pct_change().rolling(20, min_periods=20).std().to_numpy(dtype=float)
+    sigma = panel.close.pct_change(fill_method=None).rolling(20, min_periods=20).std().to_numpy(dtype=float)
     daily_y = (1 + cfg.cash_yield) ** (1 / 252) - 1 if cfg.cash_yield else 0.0
     cash_ret = cfg.cash_returns.reindex(dates).fillna(0.0).to_numpy(dtype=float) if cfg.cash_returns is not None else None
     total_interest = 0.0
 
     def slip_for(j: int, i: int, value: float) -> float:
         """Fractional slippage for an order of `value` rupees, using only yesterday's volume/volatility."""
-        if cfg.slippage_model != "impact" or i == 0:
+        if cfg.slippage_model == "flat":
             return slip
+        if i < 21:
+            raise ValueError("impact needs 20 complete prior returns")
         a, s = adv[i - 1, j], sigma[i - 1, j]
-        if not (np.isfinite(a) and np.isfinite(s) and a > 0):
-            return slip
-        return impact_bps(value, a, s, cfg.impact_coeff, cfg.half_spread_bps) / 1e4
+        cost = impact_bps(value, a, s, cfg.impact_coeff, cfg.half_spread_bps)
+        if cost >= 1e4:
+            raise ValueError("impact outside the model domain")
+        return cost / 1e4
 
     cash, total_costs, min_cash = cfg.capital, 0.0, cfg.capital
     pos: dict[int, dict] = {}

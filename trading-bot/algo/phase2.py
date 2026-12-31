@@ -15,6 +15,7 @@ from .risk_limits import limits_check
 from .acceptance import edge_claim_allowed, evaluate_gates, verdict
 from .alphalab import evaluate_factor, fwd_returns
 from .engine import Config, run_backtest
+from .benchmark import primary_verified
 from .metrics import performance
 from .montecarlo import null_test
 from .registry import is_registered
@@ -27,7 +28,9 @@ VARIANTS = [("momentum", {}), ("donchian", {}), ("rsi2", {}), ("multifactor", {"
 
 def bench_equity(panel, capital: float) -> pd.Series:
     src = panel.benchmark_tr if panel.benchmark_tr is not None else panel.benchmark
-    s = src.reindex(panel.dates).ffill()
+    s = src.reindex(panel.dates)
+    if not np.isfinite(s).all() or not (s > 0).all() or not s.index.is_unique:
+        raise ValueError("missing or invalid benchmark session")
     return s / s.dropna().iloc[0] * capital
 
 
@@ -38,11 +41,15 @@ def gates_markdown(gates) -> str:
 
 
 def run_universe(panel, manifest, cash_returns, out, label, null_runs: int = 1000, do_sweep: bool = True,
-                 max_positions: int | None = None, rf: float = 0.06, extra_md: str = "", capital: float = 1_000_000, start=None, secondary: pd.Series | None = None, sectors: dict | None = None) -> list:
+                 max_positions: int | None = None, rf: float = 0.06, extra_md: str = "", capital: float = 1_000_000, start=None, secondary: pd.Series | None = None, sectors: dict | None = None,
+                 benchmark_index: str | None = None) -> list:
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     dates = panel.dates if start is None else panel.dates[panel.dates >= start]
     cut = dates[int(len(dates) * 0.7)]
+    verified = primary_verified(panel.benchmark_tr, manifest, benchmark_index, panel.dates)
+    if not verified:
+        extra_md += "\n\nExploratory only. Benchmark gates require the verified gross TRI for this universe."
     bench = bench_equity(panel, capital).loc[dates[0]:]
     bench = bench / bench.iloc[0] * capital
     pb = performance(bench, rf)
@@ -67,6 +74,11 @@ def run_universe(panel, manifest, cash_returns, out, label, null_runs: int = 100
         lim_ok, lim_ev = limits_check(res, sectors)
         gates = evaluate_gates(res, bench, panel.benchmark, cfg, cut, sw, null_p, n_null or 0, ic_t, n_variants,
                                is_registered(name, strat.params()), 0.0, lim_ok, rf, lim_ev)
+        if not verified:
+            for gate in gates:
+                if gate.id in (1, 3, 4, 6, 7):
+                    gate.status = "NOT_EVALUATED"
+                    gate.evidence = "Unverified primary TRI. Diagnostic only. " + gate.evidence
         full, _, _ = write_report(out / tag, res, panel, cut, rf, sw, label, len(panel.symbols), manifest.to_markdown())
         (out / tag / "gates.md").write_text(f"# Acceptance gates: {tag}\n\n**{verdict(gates)}**\n\n" + gates_markdown(gates), encoding="utf-8")
         po, bo = performance(res.equity.loc[cut:], rf), performance(bench.loc[cut:], rf)
@@ -76,7 +88,7 @@ def run_universe(panel, manifest, cash_returns, out, label, null_runs: int = 100
                      "passed": sum(g.status == "PASS" for g in gates), "verdict": verdict(gates), "edge": edge_claim_allowed(gates),
                      "gates": {g.id: g.status for g in gates}, "evidence": {g.id: g.evidence for g in gates}, "null_p": null_p, "ic_t": ic_t})
     if secondary is not None:
-        extra_md += "\n\n" + secondary_markdown(secondary.reindex(dates).ffill(), rows, cut, rf)
+        extra_md += "\n\n" + secondary_markdown(secondary.reindex(dates), rows, cut, rf)
     write_summary(out, label, rows, manifest, extra_md, years, n_variants)
     return rows
 

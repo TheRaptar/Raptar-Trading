@@ -25,7 +25,11 @@ def write_report(out, res, panel, cut, rf, robust_df, data_label, universe_n, da
     cap = res.config.capital
     bsrc = panel.benchmark_tr if panel.benchmark_tr is not None else panel.benchmark
     bname = "Index (total return)" if panel.benchmark_tr is not None else "Index (price only)"
-    bench = (bsrc.reindex(res.equity.index).ffill() / bsrc.dropna().iloc[0]) * cap
+    bench = bsrc.reindex(res.equity.index)
+    if panel.benchmark_tr is not None and (not np.isfinite(bench).all() or not (bench > 0).all()):
+        raise ValueError("invalid or missing total-return benchmark")
+    if panel.benchmark_tr is None:
+        bench = bench.ffill()
     bench = bench / bench.iloc[0] * cap
     full, bfull = performance(res.equity, rf), performance(bench, rf)
     ew_idx = equal_weight_index(panel.close).reindex(res.equity.index).ffill()
