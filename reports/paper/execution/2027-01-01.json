@@ -1,0 +1,50 @@
+{
+  "session": "2027-01-01",
+  "decision": "2026-12-31",
+  "commit": "cfc4a42d5669e8e8d8254d4178f1946c4bc0015c",
+  "sha256": "e3d64e4c595be52be33c673bb1678c6eb1b98b83612c08bf735a619502a428a5",
+  "prices": {
+    "ANURAS": {
+      "open": 1274.8,
+      "close": 1306.2
+    },
+    "ATHERENERG": {
+      "open": 2090.0,
+      "close": 2104.0
+    },
+    "AXISBANK": {
+      "open": 1393.8,
+      "close": 1423.2
+    },
+    "AZAD": {
+      "open": 2542.0,
+      "close": 2554.5
+    },
+    "FSL": {
+      "open": 282.7,
+      "close": 280.55
+    },
+    "LTTS": {
+      "open": 4390.5,
+      "close": 4415.8
+    },
+    "MAHABANK": {
+      "open": 85.11,
+      "close": 85.4
+    },
+    "NAVINFLUOR": {
+      "open": 11100.0,
+      "close": 11189.0
+    },
+    "PPLPHARMA": {
+      "open": 270.0,
+      "close": 277.05
+    },
+    "SHYAMMETL": {
+      "open": 1235.0,
+      "close": 1185.9
+    }
+  },
+  "blocked": [],
+  "nifty500_close": 23613.1
+}
