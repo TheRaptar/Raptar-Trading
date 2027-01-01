@@ -100,7 +100,13 @@ def window(day, now):
             "outside publication window, cannot publish a backdated decision")
 
 
-def step(root, d, reg, strategy, panel, sectors, history, now, index):
+def carry_removed(members, sectors, previous, active):
+    """Keep a removed constituent priced and classified until its holding or order is gone."""
+    carried = {s: previous[s] for s in sorted(set(active) - set(members)) if s in previous}
+    return {**sectors, **carried}, carried
+
+
+def step(root, d, reg, strategy, panel, sectors, history, now, index, no_entry=frozenset()):
     eq, positions, trades, pf, basis = statement(d)
     prev, today = eq.index[-1], panel.dates[-1]
     sessions = calendar(prev, today)
@@ -130,7 +136,7 @@ def step(root, d, reg, strategy, panel, sectors, history, now, index):
         require(abs(old-expected) <= .01 and sectors.get(sym), f"revised reference or missing sector {sym}")
         evidence[sym] = dict(open=o, close=c)
     seed = dict(cash=pf.cash, equity=pf.equity, positions=positions, blocked=blocked, orders=frame)
-    cfg = Config(start=today, max_positions=10, sectors=sectors, paper_state=seed)
+    cfg = Config(start=today, max_positions=10, sectors=sectors, paper_state=seed, no_entry=no_entry)
     result = run_backtest(panel, strategy, cfg)
     runner.check_integrity(result)
     eq.loc[today] = result.equity.iloc[-1]
@@ -239,6 +245,7 @@ def main(root):
     window(today, now)
     require(len(calendar(next(iter(last)), today)) == 2, "missed session requires separate recovery")
     reg = runner.load_registration()[0]
+    previous = {**runner.carried_sectors(paper), **runner.read_sectors(paper / "members.csv")}
     members, _ = runner.load_members(reg["universe"], paper)
     sectors = {s:v for s,v in runner.read_sectors(paper / "members.csv").items()
                if v.lower() not in ("unknown", "nan", "none")}
@@ -247,8 +254,12 @@ def main(root):
     for d, _, _ in folders(paper):
         active.update(statement(d)[4])
         active.update(pd.read_csv(d / "next_orders.csv").symbol)
-    source, official_index, provenance = completed_inputs(members, today, active)
-    panel, _ = runner.load_panel(reg, members, "2025-01-01", today, start=BOOT, target=today, source=source)
+    sectors, carried = carry_removed(members, sectors, previous, active)
+    if carried or (paper / "carried.csv").exists():
+        (paper / "carried.csv").write_text("Symbol,Industry\n" + "".join(f"{s},{v}\n" for s, v in carried.items()))
+    priced = members | set(carried)
+    source, official_index, provenance = completed_inputs(priced, today, active)
+    panel, _ = runner.load_panel(reg, priced, "2025-01-01", today, start=BOOT, target=today, source=source)
     dates = runner.forward_dates(panel, BOOT, today)
     idx = runner.valid_index(official_index, dates, "Nifty 500")
     audit = paper / "execution"
@@ -256,7 +267,7 @@ def main(root):
     with (audit / f"sources-{today.date()}.json").open("x") as out:
         json.dump(provenance, out, indent=2, allow_nan=False)
     for d, r, strategy in folders(paper):
-        step(root, d, r, strategy, panel, sectors, history, now, idx)
+        step(root, d, r, strategy, panel, sectors, history, now, idx, frozenset(carried))
     compare(paper)
     window(today, runner.market_now())
 

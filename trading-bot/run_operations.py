@@ -22,7 +22,7 @@ from algo.risk_gate import Limits
 from algo.risk_limits import SECTOR_CAP, STOCK_CAP
 from paper_forward import BOOT, calendar
 from paper_journal import Journal, encode, stress
-from run_paper import expected_session, load_registrations, market_now
+from run_paper import carried_sectors, expected_session, load_registrations, market_now
 from run_platform import TZ, git, publication_history, table, timing
 
 MODES = ("OBSERVE", "REDUCE_ONLY", "HALT")
@@ -247,6 +247,7 @@ def inspect(root, history, now, journal, override="", head=None):
     require(members.Symbol.is_unique and members.Symbol.notna().all(), "ambiguous members")
     sectors = {r.Symbol: str(r.Industry).strip() for r in members.itertuples()
                if str(r.Industry).strip().lower() not in ("", "none", "nan", "unknown")}
+    sectors.update(carried_sectors(root / "reports/paper"))
     regs = [reg for reg, _ in load_registrations()]
     names = [reg["strategy"] for reg in regs]
     require(names == ["rsi2", "rsi2_timestop", "rsi2_sectorcap"], "unexpected accounts")

@@ -127,8 +127,9 @@ def download_frames(symbols, start, end=None, cache_dir="data_cache", benchmark=
     cache.mkdir(parents=True, exist_ok=True)
 
     def fetch(ticker: str):
-        path = cache / f"{_safe(ticker)}.csv"
-        miss = cache / f"{_safe(ticker)}.missing"
+        key = _safe(f"{ticker}_{start}_{end or 'latest'}")
+        path = cache / f"{key}.csv"
+        miss = cache / f"{key}.missing"
         if path.exists() and time.time() - path.stat().st_mtime < 86400:
             return _clean(pd.read_csv(path, index_col=0, parse_dates=True))
         if miss.exists() and time.time() - miss.stat().st_mtime < 7 * 86400:
@@ -149,7 +150,8 @@ def download_frames(symbols, start, end=None, cache_dir="data_cache", benchmark=
             except Exception as e:
                 print(f"  {ticker}: attempt {attempt + 1} failed ({type(e).__name__})")
             time.sleep(2 * (attempt + 1))
-        miss.write_text("no data")
+        if empty_tries >= 2:              # an outage is not evidence that Yahoo lacks the symbol
+            miss.write_text("no data")
         return None
 
     frames = {}
@@ -164,7 +166,7 @@ def download_frames(symbols, start, end=None, cache_dir="data_cache", benchmark=
 def fetch_close(ticker: str, start, cache_dir="data_cache"):
     """Adjusted close of one Yahoo ticker (used for ETF / index proxies). Returns a Series or None."""
     import yfinance as yf
-    path = Path(cache_dir) / f"{_safe(ticker)}.csv"
+    path = Path(cache_dir) / f"{_safe(f'{ticker}_{start}_close')}.csv"
     Path(cache_dir).mkdir(parents=True, exist_ok=True)
     if path.exists() and time.time() - path.stat().st_mtime < 86400:
         return _clean(pd.read_csv(path, index_col=0, parse_dates=True))["close"]

@@ -121,6 +121,11 @@ def read_sectors(path: Path) -> dict:
     return sectors
 
 
+def carried_sectors(out: Path) -> dict:
+    """Sectors of stocks that left the index while held or ordered. Kept apart from members.csv: never buy candidates."""
+    return read_sectors(out / "carried.csv")
+
+
 def load_members(index: str, out: Path) -> tuple[set, str]:
     df, url = nse.fetch_constituents(index)
     if len(df) and "Symbol" in df.columns:

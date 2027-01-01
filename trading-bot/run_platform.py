@@ -21,7 +21,7 @@ from algo.ledger import trial_count
 from algo.paper_control import (account_state, market_observation, only_reduced_buys, orders_for,
                                 reconcile, require, review_basket, sector_status, verify_execution)
 from algo.snapshot import snapshot
-from run_paper import HOLIDAYS, calendar_covers, expected_session, load_registrations, market_now
+from run_paper import HOLIDAYS, calendar_covers, carried_sectors, expected_session, load_registrations, market_now
 
 ROOT = Path(__file__).resolve().parent
 AUDIT = "quant_data/51035509028-1"
@@ -343,7 +343,11 @@ def build(root, as_of, *, refresh=False, stop=False):
     require(members.Symbol.is_unique and members.Symbol.notna().all(), "duplicate or absent members")
     sectors = {row.Symbol: str(row.Industry).strip() for row in members.itertuples()
                if pd.notna(row.Industry) and str(row.Industry).strip().lower() not in ("", "nan", "unknown")}
+    carried = carried_sectors(reports / "paper")
+    sectors.update(carried)
     paths, active = [Path("paper/members.csv")], set()
+    if (reports / "paper/carried.csv").exists():
+        paths.append(Path("paper/carried.csv"))
     if (reports / "paper/opening_adjustment.json").exists():
         paths.append(Path("paper/opening_adjustment.json"))
     for reg, strategy in regs:
@@ -359,7 +363,7 @@ def build(root, as_of, *, refresh=False, stop=False):
             active.update(trades.loc[trades.exit_date.map(pd.Timestamp).eq(expected_session(as_of)), "symbol"])
         for f in ("positions.csv", "next_orders.csv"):
             active.update(table(reports / rel / f).get("symbol", []))
-    require(len(active) <= 60 and active <= set(members.Symbol), "unknown or excessive active universe")
+    require(len(active) <= 60 and active <= set(members.Symbol) | set(carried), "unknown or excessive active universe")
     quotes, missing = {}, sorted(active)
     source, secondary = {}, []
     if refresh:
