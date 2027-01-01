@@ -125,10 +125,18 @@ def reconcile(orders, fills):
     missing = sorted(set(intents) - set(fills))
     extra = sorted(set(fills) - set(intents))
     drift = sorted(k for k in intents.keys() & fills.keys() if intents[k] != fills[k])
+    # A frozen buy quantity is a ceiling: sizing at the open can fill fewer shares, never more.
+    reduced = sorted(k for k in missing + drift if k[0] == "BUY" and fills.get(k, 0) < intents[k])
     # Even normal opening-price variation needs a defined tracking band for credit.
-    return {"unfilled": missing, "unexpected": extra, "quantity_drift": drift,
+    return {"unfilled": missing, "unexpected": extra, "quantity_drift": drift, "reduced_buys": reduced,
             "exact_nonempty": bool(intents) and not (missing or extra or drift)
                               and len(intents) == len(orders)}
+
+
+def only_reduced_buys(diff):
+    """True when every difference from the frozen basket is a buy filled below its ceiling."""
+    return (bool(diff["reduced_buys"]) and not diff["unexpected"]
+            and diff["reduced_buys"] == sorted(diff["unfilled"] + diff["quantity_drift"]))
 
 
 def market_observation(frame, sessions):

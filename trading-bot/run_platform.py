@@ -18,7 +18,7 @@ from algo.acceptance import paper_gate
 from algo.data import download_frames
 from algo.engine import Config
 from algo.ledger import trial_count
-from algo.paper_control import (account_state, market_observation, orders_for,
+from algo.paper_control import (account_state, market_observation, only_reduced_buys, orders_for,
                                 reconcile, require, review_basket, sector_status, verify_execution)
 from algo.snapshot import snapshot
 from run_paper import HOLIDAYS, calendar_covers, expected_session, load_registrations, market_now
@@ -168,11 +168,11 @@ def account(root, reg, history, as_of, sectors, quotes, stop):
                     outcome = "INELIGIBLE"
                 elif not planned and not fills.get(following):
                     outcome = "NO_TRADES"
-                elif not comparison["exact_nonempty"]:
+                elif not comparison["exact_nonempty"] and not only_reduced_buys(comparison):
                     outcome = "FILL_MISMATCH"
                 else:
                     outcome = verify_execution(folder / "execution" / f"{following.date()}.json",
-                              day, following, revisions[0][0], path, fills[following],
+                              day, following, revisions[0][0], path, fills.get(following, {}),
                               prices.get(following, {}), quotes, cfg, following == last)
                     if outcome == "PASS" and adjusted:
                         # Frozen instructions by themselves cannot certify the opening statement.
@@ -185,6 +185,9 @@ def account(root, reg, history, as_of, sectors, quotes, stop):
                             outcome = "UNVERIFIED_PUBLICATION"
                         elif day == pd.Timestamp("2026-12-22") and transition != "TIMELY":
                             outcome = "TRANSITION"
+                    # Price-checked above. A smaller buy is flagged for review and earns no credit.
+                    if outcome in ("PASS", "NO_TRADES") and comparison["reduced_buys"]:
+                        outcome = "BUY_REDUCED"
                     # Keep the original exact-match diagnostic for legacy reports only.
                     if outcome == "PASS" or (not adjusted and day < pd.Timestamp("2026-12-22")):
                         count += 1
@@ -430,13 +433,16 @@ def main():
     (args.out / "review.json").write_text(content + "\n")
     (args.out / "summary.md").write_text(md)
     print(md)
+    for a in result["accounts"]:
+        if a["execution"] == "BUY_REDUCED":
+            print(f"::warning::{a['strategy']} filled fewer shares than a frozen buy. Review it. No credit.")
     if any(a["through"] != result["expected_session"] for a in result["accounts"]):
         raise SystemExit("Stale paper session. Review retained. No promotion.")
     if args.refresh and (result["market_checks"]["unavailable"] or
                          any("mark differs" in issue for a in result["accounts"] for issue in a["issues"])):
         raise SystemExit("Missing or inconsistent market data. Review retained.")
     if any(a["sector_check"]["status"] != "PASS" or a["publication"] != "TIMELY"
-           or a["execution"] not in {"PENDING", "PASS", "NO_TRADES", "TRANSITION"} for a in result["accounts"]):
+           or a["execution"] not in {"PENDING", "PASS", "NO_TRADES", "TRANSITION", "BUY_REDUCED"} for a in result["accounts"]):
         raise SystemExit("Paper control exception. Review retained. No promotion.")
 
 
