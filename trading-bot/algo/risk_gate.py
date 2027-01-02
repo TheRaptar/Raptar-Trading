@@ -164,7 +164,7 @@ def check_exposure(order: Order, pf: Portfolio, mkt: Market, lim: Limits, kill_s
         why.append(f"stock too illiquid: average traded value Rs {mkt.adv_value:,.0f} < Rs {lim.min_adv_value:,.0f}")
     if mkt.adv_value > 0 and value > lim.max_order_adv_pct * mkt.adv_value:
         why.append(f"order is {value / mkt.adv_value:.1%} of average daily value (max {lim.max_order_adv_pct:.0%})")
-    new_pos_value = (pf.positions.get(order.symbol, 0) * order.price) + value
+    new_pos_value = (pf.positions.get(order.symbol, 0) * max(order.price, mkt.last_price)) + value
     if new_pos_value > lim.max_position_pct * pf.equity:
         why.append(f"position would be {new_pos_value / pf.equity:.1%} of equity (max {lim.max_position_pct:.0%})")
     if order.symbol not in pf.positions and len(pf.positions) >= lim.max_positions:

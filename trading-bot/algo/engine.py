@@ -45,6 +45,7 @@ class Config:
     start: pd.Timestamp | None = None     # first day traded and measured; earlier rows only warm up the signals
     # Only the registered daily runner supplies an opening statement and frozen decisions.
     paper_state: dict | None = None
+    no_entry: frozenset = frozenset()   # symbols priced only so an existing holding can exit
 
 
 @dataclass
@@ -275,7 +276,7 @@ def run_backtest(panel: Panel, strategy: Strategy, cfg: Config | None = None) ->
                     free = 0
             if free > 0:
                 cand = [j for j in np.flatnonzero(des)
-                        if j not in pos and j not in blocked and np.isfinite(c[j])
+                        if j not in pos and j not in blocked and syms[j] not in cfg.no_entry and np.isfinite(c[j])
                         and (cfg.min_adv <= 0 or adv[i, j] >= cfg.min_adv)]
                 if controlled:
                     cand = [j for j in cand if sec[j] and c[j] >= 50 and np.isfinite(adv[i,j])]

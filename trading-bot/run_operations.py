@@ -15,14 +15,14 @@ from pathlib import Path
 import pandas as pd
 
 from algo.engine import Config
-from algo.paper_control import (account_state, match_money, orders_for, positive, reconcile,
-                                require, sector_status, verify_execution)
+from algo.paper_control import (account_state, match_money, only_reduced_buys, orders_for, positive,
+                                reconcile, require, sector_status, verify_execution)
 from algo.reconciliation import Report, replay
 from algo.risk_gate import Limits
 from algo.risk_limits import SECTOR_CAP, STOCK_CAP
 from paper_forward import BOOT, calendar
 from paper_journal import Journal, encode, stress
-from run_paper import expected_session, load_registrations, market_now
+from run_paper import carried_sectors, expected_session, load_registrations, market_now
 from run_platform import TZ, git, publication_history, table, timing
 
 MODES = ("OBSERVE", "REDUCE_ONLY", "HALT")
@@ -160,7 +160,7 @@ def audit(root, reg, history, now, sectors, *, legacy=None):
             if hasattr(r, "exit_date"):
                 prices[pd.Timestamp(r.exit_date), "SELL", r.symbol] = float(r.exit_price)
 
-    cash, held, checkpoints = cfg.capital, {}, {}
+    cash, held, checkpoints, short = cfg.capital, {}, {}, []
     chain = digest([adjustment.read_text(), name, sectors])
     for day in eq.index[eq.index >= BOOT]:
         key = str(day.date())
@@ -187,7 +187,8 @@ def audit(root, reg, history, now, sectors, *, legacy=None):
                     f"{name} {key} statement publication")
             planned = orders_for(pd.read_csv(previous), prev)
             diff = reconcile(planned, actual)
-            require(diff["exact_nonempty"] or (not actual and not planned),
+            reduced = diff["reduced_buys"] if only_reduced_buys(diff) else []
+            require(diff["exact_nonempty"] or (not actual and not planned) or reduced,
                     f"{name} {key} reconciliation {diff}")
             result = verify_execution(path, prev, day, commit, previous, actual,
                                       {k: prices[(day,) + k] for k in actual}, {}, cfg, False)
@@ -200,15 +201,23 @@ def audit(root, reg, history, now, sectors, *, legacy=None):
                 if actual:
                     # IDs derived from paper rows exercise the recovery path only.
                     # Never count this as independent exchange or broker evidence.
-                    reports = [Report(name, key, sym, eid, eid, sym, side, "FILLED", qty, px, eid)
+                    reports = [Report(name, key, sym, eid, eid, sym, side,
+                                      "PARTIAL" if (side, sym) in reduced else "FILLED", qty, px, eid)
                                for _, eid, sym, side, qty, px in events]
+                    # The unfilled remainder of a reduced buy is cancelled, never resent.
+                    reports += [Report(name, key, sym, f"{side}/{sym}", f"{side}/{sym}/cancel", sym, side,
+                                       "CANCELLED") for side, sym in reduced]
                     receipt = replay(name, key, {o.symbol: o for o in planned}, reports,
                                      opening_cash=opening_cash, opening_positions=opening_positions,
                                      closing_cash=pf.cash, closing_positions=pf.positions, costs=cfg.costs)
-                    require(receipt["status"] == "MATCH", "incomplete paper replay")
+                    require(receipt["status"] == ("HOLD" if reduced else "MATCH"), "incomplete paper replay")
                 for row in pos.itertuples():
                     match_money(bars[row.symbol]["close"], row.last_price, "holding close")
                 execution = "TRANSITION" if prev == BOOT else ("LEDGER_MATCH" if actual else "NO_TRADES")
+                if reduced:
+                    execution = "BUY_REDUCED"
+                    ceiling = {o.symbol: o.qty for o in planned}
+                    short = [[sym, ceiling[sym], actual.get((side, sym), 0)] for side, sym in reduced]
                 drag = {str(b): round(sum(stress(s, n, bars[sym]["open"], b)
                                           for (s, sym), n in actual.items()), 2) for b in (5, 10, 25, 50)}
         chain = digest([chain, revisions, frozen.read_text(), statement, round(float(eq.at[day]), 2),
@@ -226,6 +235,8 @@ def audit(root, reg, history, now, sectors, *, legacy=None):
                   max_drawdown_pct=round((eq / eq.cummax() - 1).min() * 100, 4),
                   sector=risk, extra_cost_inr=drag, published=revisions[0][1],
                   next_preview=preview(orders, pf, risk, sectors, cfg))
+    if short:
+        record["reduced_buys"] = short          # [symbol, frozen shares, filled shares]
     if legacy is not None:
         legacy[name] = dict(record, next_preview=_legacy_preview(orders, pf, risk, sectors, cfg))
     return record, events, checkpoints
@@ -236,6 +247,7 @@ def inspect(root, history, now, journal, override="", head=None):
     require(members.Symbol.is_unique and members.Symbol.notna().all(), "ambiguous members")
     sectors = {r.Symbol: str(r.Industry).strip() for r in members.itertuples()
                if str(r.Industry).strip().lower() not in ("", "none", "nan", "unknown")}
+    sectors.update(carried_sectors(root / "reports/paper"))
     regs = [reg for reg, _ in load_registrations()]
     names = [reg["strategy"] for reg in regs]
     require(names == ["rsi2", "rsi2_timestop", "rsi2_sectorcap"], "unexpected accounts")
