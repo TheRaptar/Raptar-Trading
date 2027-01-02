@@ -1,0 +1,41 @@
+name: "Replay published paper sessions on live data"
+
+# Proves a code change still reproduces the published paper record. Reads only: publishes nothing.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/replay.yml"
+      - "trading-bot/algo/**"
+      - "trading-bot/paper_forward.py"
+      - "trading-bot/run_operations.py"
+      - "trading-bot/run_paper.py"
+      - "trading-bot/run_platform.py"
+      - "trading-bot/verify_replay.py"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: trading-bot
+
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: workflow-reports
+          path: evidence
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r requirements.txt
+      - run: python verify_replay.py ../evidence

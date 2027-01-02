@@ -87,15 +87,11 @@ jobs:
           fi
           python - <<'PY'
           from pathlib import Path
-          import run_paper
-          from paper_forward import window
-          import pandas as pd
           import subprocess
+          import run_paper
+          from paper_forward import check_publication
           paths = subprocess.check_output(["git","-C","../evidence","diff","--cached","--name-only"], text=True)
-          orders = [Path(p) for p in paths.splitlines() if "/orders/" in p]
-          if orders:
-              assert len(orders) == 3 and len({p.stem for p in orders}) == 1
-              window(pd.Timestamp(orders[0].stem), run_paper.market_now())
+          check_publication(Path("../evidence"), paths.splitlines(), run_paper.market_now())
           PY
           cd ../evidence
           git config user.name "github-actions[bot]"

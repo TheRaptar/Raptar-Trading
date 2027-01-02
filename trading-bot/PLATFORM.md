@@ -177,15 +177,14 @@ All three accounts enforce the 25% sector cap on both cost and market value. Res
 whole basket with expenses at decision time. No new commitment relies on a pending sale.
 Check again after actual simulated exits at the following open, before each purchase.
 A frozen buy quantity is a ceiling. A gap can reduce or prevent a fill. Exact quantities
-are required for verification. Missing prices, revisions or missing classifications cannot
+are required for credit. A smaller buy is flagged BUY_REDUCED and does not fail the checks. Missing prices, revisions or missing classifications cannot
 qualify. A decline in equity or price change can still create a breach between observations.
 At the close record any excess, suppress additions and target the last-ranked excess
 holdings for sale at the next open. Never manufacture a same-close disposal.
 
 The workflow checks the exchange session at multiple times after 18:00 IST, publishes
 all accounts together in one Git commit, and refuses to replace a dated basket.
-Runs of the same session have no effect. A late or missed session needs recovery and
-cannot receive credit. GitHub scheduling by itself cannot guarantee a publication time.
+Runs of the same session have no effect. A late or missed session cannot receive credit. GitHub scheduling by itself cannot guarantee a publication time.
 Keep the calendar verified before extending into a new year. The review distinguishes
 current sector risk, the last publication, execution of the preceding basket and Gate 8.
 Compare side, symbol, quantity, session and price with the frozen file and a refreshed
@@ -212,3 +211,25 @@ frozen quantities and opens match that day, the initial session is a transition.
 None of the three accounts earns forward credit for it. Later sessions require
 unchanged proof published in the same timely commit as the following decision.
 A session without trades earns no rebalance credit. Existing charter gates still apply.
+
+## Missed sessions and corporate actions (from January 2027)
+
+Missed sessions recover without manual edits. Each run records the oldest unrecorded
+session first, one per run. The basket frozen before it still executes at that session's
+open. No new decisions are published for it: the basket is empty and late, which the
+checks accept only because it is empty. Nothing is ever backdated.
+
+Fills and marks use NSE's unadjusted bars. On a split or dividend date reported by Yahoo,
+the holding keeps its original share count and that stock's later prices are multiplied
+by the split ratio, with a dividend treated as reinvested, as adjusted backtest prices do.
+The multiplier is recorded as `units` in each execution record. Dividends are therefore
+part of paper equity but not of paper cash, and `units` above 1 means the quantity shown
+is not the quantity a broker statement would show.
+
+A price move outside -40% to +60% with no reported action (or, on an action date, more
+than 20% down or 25% up after adjustment) stops a holding's accounting and drops a
+pending buy. To release a verified demerger or unreported action, add it to
+`data/known_corporate_actions.csv`. A held stock with no NSE EQ row still stops the run.
+
+`verify_replay.py` recomputes published sessions on a disposable copy with live data.
+Pull requests that touch the forward code run it.

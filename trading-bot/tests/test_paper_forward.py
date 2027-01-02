@@ -243,8 +243,14 @@ def test_paper_recovers_only_verified_missing_rows(monkeypatch, defect):
     if defect != "none":
         with pytest.raises(ValueError):
             f.completed_inputs({"A"}, DAY, {"A"})
+        if defect == "active_conflict":     # a late catch-up run records it and takes NSE's bar
+            provenance = f.completed_inputs({"A"}, DAY, {"A"}, strict=False)[2]
+            assert provenance["disagreements"] == ["2026-12-23 A"]
+            assert provenance["active"]["2026-12-23"]["A"]["open"] == 100.0
         return
     (data, ref), index, provenance = f.completed_inputs({"A"}, DAY, {"A"})
     assert data["A"].index.tolist()==[previous,f.BOOT,DAY]
     assert ref.at[f.BOOT,"close"]==120. and index.at[f.BOOT]==200.
     assert provenance["restored"]=={"2026-12-22":["A"], "2026-12-23":[]}
+    assert sorted(provenance["active"]) == ["2026-12-22", "2026-12-23"]
+    json.dumps(provenance, allow_nan=False)          # saved with every session, recovered rows included

@@ -166,8 +166,11 @@ def audit(root, reg, history, now, sectors, *, legacy=None):
         key = str(day.date())
         frozen = folder / "orders" / f"{key}.csv"
         revisions = history.get(frozen.relative_to(root).as_posix(), [])
-        require(timing(day, revisions, now) == "TIMELY", f"{name} {key} decision publication")
-        orders = orders_for(pd.read_csv(frozen), day)
+        orders = orders_for(pd.read_csv(frozen), day) if frozen.is_file() else None
+        status = timing(day, revisions, now)
+        # An empty basket published late records a missed session. Nothing can execute from it.
+        require(orders is not None and (status == "TIMELY" or (status == "LATE" and not orders)),
+                f"{name} {key} decision publication")
         actual = fills.get(day, {})
         events = [(name, f"{s}/{sym}", sym, s, n, prices[day, s, sym])
                   for (s, sym), n in sorted(actual.items())]
@@ -218,6 +221,8 @@ def audit(root, reg, history, now, sectors, *, legacy=None):
                     execution = "BUY_REDUCED"
                     ceiling = {o.symbol: o.qty for o in planned}
                     short = [[sym, ceiling[sym], actual.get((side, sym), 0)] for side, sym in reduced]
+                if status != "TIMELY":
+                    execution = "MISSED"
                 drag = {str(b): round(sum(stress(s, n, bars[sym]["open"], b)
                                           for (s, sym), n in actual.items()), 2) for b in (5, 10, 25, 50)}
         chain = digest([chain, revisions, frozen.read_text(), statement, round(float(eq.at[day]), 2),
