@@ -209,7 +209,8 @@ def step(root, d, reg, strategy, panel, sectors, history, now, index, no_entry=f
             units[sym] = unit
         if row.get("action"):
             actions[sym] = row["action"]
-        evidence[sym] = dict(open=o, close=c)
+        used = scaled or panel          # record exactly what the engine fills and marks with
+        evidence[sym] = dict(open=float(used.open.at[today, sym]), close=float(used.close.at[today, sym]))
     panel = scaled or panel
     seed = dict(cash=pf.cash, equity=pf.equity, positions=positions, blocked=before["blocked"],
                 orders=frame[~frame.symbol.isin(unpriced)])

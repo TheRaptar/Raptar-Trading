@@ -247,6 +247,15 @@ def test_vendor_gap_takes_the_exchange_bar(tmp_path):
     assert pd.read_csv(d / "positions.csv").last_price.tolist() == [102.0]
 
 
+def test_record_holds_the_price_used_to_mark(tmp_path):
+    """Vendor and exchange within a paisa: equity and the execution record must still agree."""
+    d, advance = one_account(tmp_path, decisions().iloc[1:1], held=True)
+    market = {"A": dict(open=100.0, high=101.0, low=99.0, close=100.008, volume=1e7, prev_close=100.0, factor=1.0)}
+    advance(market)
+    mark = json.loads((d / "execution/2026-12-23.json").read_text())["prices"]["A"]["close"]
+    assert mark == pd.read_csv(d / "positions.csv").last_price.iloc[0]
+
+
 def test_known_action_and_dividend_factors():
     day, prev = pd.Timestamp("2026-12-23"), pd.Timestamp("2026-12-22")
     frame = bars(pd.DatetimeIndex([prev, day, day + pd.Timedelta(days=5)]), [100.0, 60.0, 60.0])
