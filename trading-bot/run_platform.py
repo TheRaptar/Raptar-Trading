@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import io
 import math
+import os
 from concurrent.futures import ThreadPoolExecutor
 import requests
 import json
@@ -440,14 +441,26 @@ def main():
     for a in result["accounts"]:
         if a["execution"] == "BUY_REDUCED":
             print(f"::warning::{a['strategy']} filled fewer shares than a frozen buy. Review it. No credit.")
+    problems = []
     if any(a["through"] != result["expected_session"] for a in result["accounts"]):
-        raise SystemExit("Stale paper session. Review retained. No promotion.")
+        problems.append("Stale paper session. Review retained. No promotion.")
     if args.refresh and (result["market_checks"]["unavailable"] or
                          any("mark differs" in issue for a in result["accounts"] for issue in a["issues"])):
-        raise SystemExit("Missing or inconsistent market data. Review retained.")
+        problems.append("Missing or inconsistent market data. Review retained.")
     if any(a["sector_check"]["status"] != "PASS" or a["publication"] != "TIMELY"
            or a["execution"] not in {"PENDING", "PASS", "NO_TRADES", "TRANSITION", "BUY_REDUCED"} for a in result["accounts"]):
-        raise SystemExit("Paper control exception. Review retained. No promotion.")
+        problems.append("Paper control exception. Review retained. No promotion.")
+    if not problems:
+        return
+    if os.getenv("GITHUB_ACTIONS"):       # shows the reason on the run page, not only inside the log
+        for problem in problems:
+            print(f"::error::{problem}")
+        for a in result["accounts"]:
+            print(f"::notice::{a['strategy']} through {a['through']}, required {result['expected_session']}, "
+                  f"publication {a['publication']}, execution {a['execution']}, issues {a['issues']}")
+        if result["market_checks"]["unavailable"]:
+            print(f"::notice::unavailable {result['market_checks']['unavailable']}")
+    raise SystemExit(problems[0])
 
 
 if __name__ == "__main__":
