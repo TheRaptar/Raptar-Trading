@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 
 COLS = ["open", "high", "low", "close", "volume"]
+EVENTS = ["dividends", "stock splits"]          # kept when the price source reports them
 
 
 @dataclass
@@ -66,7 +67,8 @@ def build_panel(frames: dict, benchmark: pd.Series | None = None, min_rows: int 
 
 
 def _clean(df: pd.DataFrame) -> pd.DataFrame:
-    df = df.rename(columns=str.lower)[COLS].copy()
+    df = df.rename(columns=str.lower)
+    df = df[COLS + [c for c in EVENTS if c in df.columns]].copy()
     df.index = pd.to_datetime(df.index).tz_localize(None).normalize()
     return df[~df.index.duplicated()].dropna(subset=["close"]).sort_index()
 

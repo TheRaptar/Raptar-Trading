@@ -7,6 +7,7 @@ import io
 import math
 import os
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 import requests
 import json
 from pathlib import Path
@@ -117,6 +118,12 @@ def account(root, reg, history, as_of, sectors, quotes, stop):
     last = equity.index[-1]
     target = expected_session(as_of)
     require(last <= target, "future paper session")
+    # Holdings opened before a split or dividend are carried in their original share units.
+    proof = folder / "execution" / f"{last.date()}.json"
+    units = json.loads(proof.read_text()).get("units", {}) if proof.is_file() else {}
+    quotes = {**quotes, **{s: replace(quotes[s], last_price=quotes[s].last_price * u,
+                                      open_price=None if quotes[s].open_price is None else quotes[s].open_price * u)
+                           for s, u in units.items() if s in quotes}}
     cfg = Config(capital=1_000_000., max_positions=10, start=start)
     positions, trades = table(folder / "positions.csv"), table(folder / "trades.csv")
     pf, basis, fees, fills, issues = account_state(equity, trades, positions, cfg)
@@ -165,7 +172,9 @@ def account(root, reg, history, as_of, sectors, quotes, stop):
                 if comparison["unexpected"] or comparison["unfilled"] or comparison["quantity_drift"]:
                     issues.append(f"{day.date()} fill differences")
                 following = equity.index[i + 1]
-                if not calendar_ok or status != "TIMELY":
+                if calendar_ok and status == "LATE" and not planned and not fills.get(following):
+                    outcome = "MISSED"          # nothing was published in time, so nothing traded
+                elif not calendar_ok or status != "TIMELY":
                     outcome = "INELIGIBLE"
                 elif not planned and not fills.get(following):
                     outcome = "NO_TRADES"
@@ -441,6 +450,8 @@ def main():
     for a in result["accounts"]:
         if a["execution"] == "BUY_REDUCED":
             print(f"::warning::{a['strategy']} filled fewer shares than a frozen buy. Review it. No credit.")
+        elif a["execution"] == "MISSED":
+            print(f"::warning::{a['strategy']} had no basket because a session was missed. No credit.")
     problems = []
     if any(a["through"] != result["expected_session"] for a in result["accounts"]):
         problems.append("Stale paper session. Review retained. No promotion.")
@@ -448,7 +459,8 @@ def main():
                          any("mark differs" in issue for a in result["accounts"] for issue in a["issues"])):
         problems.append("Missing or inconsistent market data. Review retained.")
     if any(a["sector_check"]["status"] != "PASS" or a["publication"] != "TIMELY"
-           or a["execution"] not in {"PENDING", "PASS", "NO_TRADES", "TRANSITION", "BUY_REDUCED"} for a in result["accounts"]):
+           or a["execution"] not in {"PENDING", "PASS", "NO_TRADES", "TRANSITION", "BUY_REDUCED", "MISSED"}
+           for a in result["accounts"]):
         problems.append("Paper control exception. Review retained. No promotion.")
     if not problems:
         return
