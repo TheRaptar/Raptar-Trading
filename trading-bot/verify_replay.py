@@ -118,8 +118,8 @@ def main(path):
     source = Path(path).resolve()
     original = forward.completed_inputs
 
-    def inspected(members, day, active):
-        result = original(members, day, active)
+    def inspected(members, day, active, **kwargs):
+        result = original(members, day, active, **kwargs)
         frames, year = result[0][0], day - pd.Timedelta(days=365)
         found = {s: forward.events(frames[s], year, day) for s in sorted(active)}
         paid = [s for s, (_, dividend) in found.items() if dividend]

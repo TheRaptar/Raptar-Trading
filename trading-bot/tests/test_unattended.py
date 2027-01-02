@@ -266,8 +266,8 @@ def test_replay_check_reproduces_the_record_and_catches_a_change(tmp_path, monke
     world = World(tmp_path, monkeypatch)
     for day in ("2026-12-23", "2026-12-24"):               # the 24th fills two buys
         world.run(f"{day} 19:00")
-    assert verify_replay.replay(tmp_path, missed=False) == []
-    assert verify_replay.replay(tmp_path, missed=True) == []
+    monkeypatch.setattr(f, "completed_inputs", f.completed_inputs)    # restore what main() wraps
+    verify_replay.main(str(tmp_path))                      # the entry point CI runs, both checks
     # Code that prices fills differently from the published record must be reported.
     real = f.Config
     monkeypatch.setattr(f, "Config", lambda **kw: real(slippage_bps=50.0, **kw))
